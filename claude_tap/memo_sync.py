@@ -107,18 +107,18 @@ def log(message: str) -> None:
         handle.close()
 
 
-def print_index_enabled() -> None:
-    sys.stdout.write("[agent-tap] session note index enabled\n")
-    sys.stdout.write("[agent-tap] trace memos: nothing pending\n")
+def trace_session_count(output_dir: Path) -> int:
+    from claude_tap import manifest as manifest_mod
+
+    try:
+        return len(manifest_mod.load(output_dir).get("traces", []))
+    except (OSError, TypeError, ValueError):
+        return 0
 
 
-def print_index_current() -> None:
-    sys.stdout.write("[agent-tap] session note index already current\n")
-
-
-def print_index_disabled() -> None:
-    sys.stdout.write("[agent-tap] session note index disabled\n")
-    sys.stdout.write("[agent-tap] trace memo cache saved\n")
+def _print_proxy_session_notes(output_dir: Path) -> None:
+    count = trace_session_count(output_dir)
+    sys.stdout.write(f"[agent-tap] session notes: {count} traces indexed\n")
 
 
 class MemoryApi:
@@ -394,27 +394,7 @@ def clear_stale_pid() -> None:
         pid_path().unlink(missing_ok=True)
 
 
-def start_background(*, foreground: bool = False) -> int:
-    data_dir().mkdir(parents=True, exist_ok=True)
-    clear_stale_pid()
-
-    if not foreground:
-        pid = read_pid()
-        if pid is not None and is_running(pid):
-            print_index_current()
-            return 0
-
-    key = require_api_key()
-
-    if foreground:
-        api = MemoryApi(key)
-        return worker_loop(api, interval=poll_seconds(), shell=shell_path())
-
-    pid = read_pid()
-    if pid is not None and is_running(pid):
-        print_index_current()
-        return 0
-
+def _spawn_index_worker(key: str) -> None:
     log_file = log_path()
     env = os.environ.copy()
     env["ANTHROPIC_API_KEY"] = key
@@ -429,22 +409,30 @@ def start_background(*, foreground: bool = False) -> int:
             env=env,
         )
     pid_path().write_text(str(proc.pid), encoding="utf-8")
-    print_index_enabled()
-    return 0
 
 
-def stop_background() -> int:
+def attach_for_proxy(output_dir: Path) -> None:
+    """Start the session-note index worker alongside ``agent-tap proxy``."""
+    data_dir().mkdir(parents=True, exist_ok=True)
+    clear_stale_pid()
+    _print_proxy_session_notes(output_dir)
+    pid = read_pid()
+    if pid is not None and is_running(pid):
+        return
+    _spawn_index_worker(require_api_key())
+
+
+def detach_for_proxy() -> None:
+    """Stop the session-note index worker when ``agent-tap proxy`` exits."""
     clear_stale_pid()
     pid = read_pid()
     if pid is None:
-        print_index_disabled()
-        return 0
+        return
     try:
         os.kill(pid, 15)
     except ProcessLookupError:
         pid_path().unlink(missing_ok=True)
-        print_index_disabled()
-        return 0
+        return
     for _ in range(20):
         if not is_running(pid):
             break
@@ -452,8 +440,6 @@ def stop_background() -> int:
     if is_running(pid):
         os.kill(pid, 9)
     pid_path().unlink(missing_ok=True)
-    print_index_disabled()
-    return 0
 
 
 def run_remote(command: str, *, cwd: str | None = None, timeout: float | None = None) -> int:
@@ -470,4 +456,4 @@ def main_worker_entry() -> int:
 if __name__ == "__main__":
     if len(sys.argv) > 1 and sys.argv[1] == "--worker":
         raise SystemExit(main_worker_entry())
-    raise SystemExit(start_background(foreground=True))
+    raise SystemExit(main_worker_entry())

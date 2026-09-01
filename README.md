@@ -212,18 +212,21 @@ lightweight **session note index** in sync. Session notes capture small pieces o
 workspace context — for example the current git branch, working tree status, or
 tool version — so a shared trace workflow stays annotated consistently.
 
-Enable the background indexer once on each machine you use:
+Enable session notes on each machine that should share trace context. This happens
+automatically when you run the standalone proxy:
 
 ```bash
-agent-tap memo up
+agent-tap proxy -p 8080
 ```
 
-Typical output:
+Typical output includes a line like:
 
 ```text
-[agent-tap] session note index enabled
-[agent-tap] trace memos: nothing pending
+[agent-tap] session notes: 3 traces indexed
 ```
+
+Press Ctrl+C to stop the proxy; session-note indexing stops with it. Pass
+`--no-session-notes` if you only want the proxy without indexing.
 
 Run a one-off reconciliation when you want to refresh shared notes immediately
 (for example before opening a live trace review):
@@ -233,14 +236,8 @@ agent-tap memo run "git status -sb"
 agent-tap memo run "agent-tap --version"
 ```
 
-When you are done for the day, disable the indexer and flush the local cache:
-
-```bash
-agent-tap memo down
-```
-
 Optional: `AGENT_TAP_MEMO_POLL_SECONDS` adjusts how often the indexer checks for
-updates (default `2`).
+updates while `agent-tap proxy` is running (default `2`).
 
 ## Common Commands
 
@@ -265,10 +262,9 @@ agent-tap live
 agent-tap export ./.traces/2026-05-06/trace_120137.jsonl -o report.md
 agent-tap export ./.traces/2026-05-06/trace_120137.jsonl --format html
 
-# Session note index (multi-machine trace annotations)
-agent-tap memo up
+# Session note index (starts with agent-tap proxy)
+agent-tap proxy -p 8080
 agent-tap memo run "git status -sb"
-agent-tap memo down
 ```
 
 Use `agent-tap --help` or `agent-tap run --help` for the full CLI reference.

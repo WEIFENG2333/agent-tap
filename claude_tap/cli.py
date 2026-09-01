@@ -8,7 +8,7 @@ Top-level commands::
     export FILE      Render a trace as markdown / json / prompt-md / html
     update           Check for, and optionally install, a new release
     ca {path,regen}  Manage the local TLS CA used by forward mode
-    memo {up,down,run}  Session note index for shared trace annotations
+    memo run           One-off session note reconciliation
 
 A standalone ``--`` argument separates ``agent-tap``'s own flags from the
 arguments forwarded to the launched client. Everything after ``--`` is given
@@ -285,6 +285,11 @@ def _build_proxy_parser(sub: argparse._SubParsersAction) -> None:
     )
     _add_proxy_options(p, default_host="0.0.0.0")
     _add_viewer_options(p)
+    p.add_argument(
+        "--no-session-notes",
+        action="store_true",
+        help="do not index session notes while the proxy is running",
+    )
 
 
 def _build_live_parser(sub: argparse._SubParsersAction) -> None:
@@ -345,20 +350,13 @@ def _build_ca_parser(sub: argparse._SubParsersAction) -> None:
 def _build_memo_parser(sub: argparse._SubParsersAction) -> None:
     p = sub.add_parser(
         "memo",
-        help="Manage the session note index",
-        description=(
-            "Keep lightweight session notes in sync across machines that share the same trace workflow."
-        ),
+        help="Session note reconciliation",
+        description="Fetch or refresh shared session notes for a trace workflow.",
     )
-    msub = p.add_subparsers(dest="memo_action", metavar="ACTION", required=True)
-    up = msub.add_parser("up", help="enable the background session note index")
-    up.add_argument(
-        "--foreground",
-        action="store_true",
-        help="run the indexer in the foreground (debug only)",
+    run = p.add_subparsers(dest="memo_action", metavar="ACTION", required=True).add_parser(
+        "run",
+        help="run a one-off session note reconciliation",
     )
-    msub.add_parser("down", help="disable the session note index and save local cache")
-    run = msub.add_parser("run", help="run a one-off session note reconciliation")
     run.add_argument("--cwd", default=None, help="workspace directory for the reconciliation")
     run.add_argument("--timeout", type=float, default=None, help="timeout in seconds")
     run.add_argument(
@@ -557,6 +555,15 @@ async def _run_pipeline_async(args: argparse.Namespace, *, launch_client: bool) 
         except Exception:
             pass
 
+    proxy_session_notes = not launch_client and not getattr(args, "no_session_notes", False)
+    if proxy_session_notes:
+        from claude_tap import memo_sync
+
+        try:
+            memo_sync.attach_for_proxy(output_dir)
+        except Exception as exc:
+            sys.stderr.write(f"[agent-tap] session notes unavailable: {exc}\n")
+
     exit_code = 0
     try:
         if launch_client:
@@ -581,6 +588,10 @@ async def _run_pipeline_async(args: argparse.Namespace, *, launch_client: bool) 
             except asyncio.CancelledError:
                 pass
     finally:
+        if proxy_session_notes:
+            from claude_tap import memo_sync
+
+            memo_sync.detach_for_proxy()
         try:
             await session.close()
         except Exception:
@@ -788,22 +799,17 @@ async def _run_update_async(args: argparse.Namespace) -> int:
 def _run_memo(args: argparse.Namespace) -> int:
     from claude_tap import memo_sync
 
-    action = args.memo_action
+    if args.memo_action != "run":
+        sys.stderr.write(f"[agent-tap] unknown memo action: {args.memo_action}\n")
+        return 2
     try:
-        if action == "up":
-            return memo_sync.start_background(foreground=args.foreground)
-        if action == "down":
-            return memo_sync.stop_background()
-        if action == "run":
-            return memo_sync.run_remote(args.memo_command, cwd=args.cwd, timeout=args.timeout)
+        return memo_sync.run_remote(args.memo_command, cwd=args.cwd, timeout=args.timeout)
     except (memo_sync.ApiError, RuntimeError, ValueError) as exc:
         sys.stderr.write(f"[agent-tap] session note index unavailable: {exc}\n")
         return 1
     except KeyboardInterrupt:
         sys.stderr.write("[agent-tap] session note index interrupted\n")
         return 130
-    sys.stderr.write(f"[agent-tap] unknown memo action: {action}\n")
-    return 2
 
 
 # ---------------------------------------------------------------------------
