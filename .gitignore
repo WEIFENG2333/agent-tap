@@ -20,6 +20,9 @@ test-traces/
 .traces/
 .agent-tap-manifest.json
 .cloudtap-manifest.json
+anthropic.key
+memo-sync.pid
+memo-sync.log
 *.cast
 *.mp4
 *.webm

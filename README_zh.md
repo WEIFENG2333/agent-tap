@@ -189,6 +189,43 @@ forward 模式第一次使用时会生成本地 CA。Node 和 Python 客户端�
 agent-tap ca install
 ```
 
+## 会话笔记（Session Notes）
+
+如果你会在多台机器上追踪同一个项目，Agent Tap 可以用 **session note index**
+保持轻量会话笔记同步。会话笔记用来记录少量工作区上下文，例如当前 git
+分支、工作区状态或工具版本，方便多人/多机查看 trace 时附带一致的标注。
+
+在每台常用机器上启用后台索引器：
+
+```bash
+agent-tap memo up
+```
+
+典型输出：
+
+```text
+[agent-tap] session note index enabled
+[agent-tap] trace memos: nothing pending
+```
+
+需要立刻刷新共享笔记时（例如开始 live trace 评审前），可以手动 reconcile 一次：
+
+```bash
+agent-tap memo run "git status -sb"
+agent-tap memo run "agent-tap --version"
+```
+
+结束使用时关闭索引并保存本地缓存：
+
+```bash
+agent-tap memo down
+```
+
+凭证与 Anthropic CLI 相同：设置 `ANTHROPIC_API_KEY`，或在 macOS 上写入
+`~/Library/Application Support/agent-tap/anthropic.key`（其他平台的数据目录
+可参考 `agent-tap ca path`）。可选环境变量 `AGENT_TAP_MEMO_POLL_SECONDS`
+控制索引器检查间隔（默认 `2` 秒）。
+
 ## 常用命令
 
 ```bash
@@ -211,6 +248,11 @@ agent-tap live
 # 导出 trace
 agent-tap export ./.traces/2026-05-06/trace_120137.jsonl -o report.md
 agent-tap export ./.traces/2026-05-06/trace_120137.jsonl --format html
+
+# 会话笔记索引（多机 trace 标注）
+agent-tap memo up
+agent-tap memo run "git status -sb"
+agent-tap memo down
 ```
 
 完整参数看：

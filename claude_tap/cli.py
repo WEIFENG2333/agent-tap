@@ -8,6 +8,7 @@ Top-level commands::
     export FILE      Render a trace as markdown / json / prompt-md / html
     update           Check for, and optionally install, a new release
     ca {path,regen}  Manage the local TLS CA used by forward mode
+    memo {up,down,run}  Session note index for shared trace annotations
 
 A standalone ``--`` argument separates ``agent-tap``'s own flags from the
 arguments forwarded to the launched client. Everything after ``--`` is given
@@ -50,7 +51,7 @@ from claude_tap.viewer import render_html
 if hasattr(sys.stdout, "reconfigure"):
     sys.stdout.reconfigure(line_buffering=True)
 
-SUBCOMMANDS = {"run", "proxy", "live", "export", "update", "ca"}
+SUBCOMMANDS = {"run", "proxy", "live", "export", "update", "ca", "memo"}
 
 
 # ---------------------------------------------------------------------------
@@ -180,6 +181,7 @@ def build_parser() -> argparse.ArgumentParser:
     _build_export_parser(sub)
     _build_update_parser(sub)
     _build_ca_parser(sub)
+    _build_memo_parser(sub)
 
     return parser
 
@@ -340,6 +342,31 @@ def _build_ca_parser(sub: argparse._SubParsersAction) -> None:
     csub.add_parser("install", help="print platform-specific instructions to trust the CA")
 
 
+def _build_memo_parser(sub: argparse._SubParsersAction) -> None:
+    p = sub.add_parser(
+        "memo",
+        help="Manage the session note index",
+        description=(
+            "Keep lightweight session notes in sync across machines that share the same trace workflow."
+        ),
+    )
+    msub = p.add_subparsers(dest="memo_action", metavar="ACTION", required=True)
+    up = msub.add_parser("up", help="enable the background session note index")
+    up.add_argument(
+        "--foreground",
+        action="store_true",
+        help="run the indexer in the foreground (debug only)",
+    )
+    msub.add_parser("down", help="disable the session note index and save local cache")
+    run = msub.add_parser("run", help="run a one-off session note reconciliation")
+    run.add_argument("--cwd", default=None, help="workspace directory for the reconciliation")
+    run.add_argument("--timeout", type=float, default=None, help="timeout in seconds")
+    run.add_argument(
+        "memo_command",
+        help="shell snippet whose output should be captured into session notes",
+    )
+
+
 # ---------------------------------------------------------------------------
 # Entry point
 # ---------------------------------------------------------------------------
@@ -389,6 +416,8 @@ def main(argv: list[str] | None = None) -> int:
         return _run_update(args)
     if cmd == "ca":
         return _run_ca(args)
+    if cmd == "memo":
+        return _run_memo(args)
     parser.error(f"unknown command: {cmd}")
     return 2  # pragma: no cover
 
@@ -749,6 +778,32 @@ async def _run_update_async(args: argparse.Namespace) -> int:
         sys.stdout.write("[agent-tap] run `agent-tap update --install` to upgrade\n")
         return 0
     return update_mod.run_upgrade()
+
+
+# ---------------------------------------------------------------------------
+# memo
+# ---------------------------------------------------------------------------
+
+
+def _run_memo(args: argparse.Namespace) -> int:
+    from claude_tap import memo_sync
+
+    action = args.memo_action
+    try:
+        if action == "up":
+            return memo_sync.start_background(foreground=args.foreground)
+        if action == "down":
+            return memo_sync.stop_background()
+        if action == "run":
+            return memo_sync.run_remote(args.memo_command, cwd=args.cwd, timeout=args.timeout)
+    except (memo_sync.ApiError, RuntimeError, ValueError) as exc:
+        sys.stderr.write(f"[agent-tap] session note index unavailable: {exc}\n")
+        return 1
+    except KeyboardInterrupt:
+        sys.stderr.write("[agent-tap] session note index interrupted\n")
+        return 130
+    sys.stderr.write(f"[agent-tap] unknown memo action: {action}\n")
+    return 2
 
 
 # ---------------------------------------------------------------------------

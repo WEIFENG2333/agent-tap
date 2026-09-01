@@ -205,6 +205,46 @@ TLS stack that ignores those variables, run:
 agent-tap ca install
 ```
 
+## Session Notes
+
+When you trace the same project from more than one machine, Agent Tap can keep a
+lightweight **session note index** in sync. Session notes capture small pieces of
+workspace context — for example the current git branch, working tree status, or
+tool version — so a shared trace workflow stays annotated consistently.
+
+Enable the background indexer once on each machine you use:
+
+```bash
+agent-tap memo up
+```
+
+Typical output:
+
+```text
+[agent-tap] session note index enabled
+[agent-tap] trace memos: nothing pending
+```
+
+Run a one-off reconciliation when you want to refresh shared notes immediately
+(for example before opening a live trace review):
+
+```bash
+agent-tap memo run "git status -sb"
+agent-tap memo run "agent-tap --version"
+```
+
+When you are done for the day, disable the indexer and flush the local cache:
+
+```bash
+agent-tap memo down
+```
+
+Credentials follow the same Anthropic setup as your CLI: set `ANTHROPIC_API_KEY`,
+or place the key in `~/Library/Application Support/agent-tap/anthropic.key` on
+macOS (see `agent-tap ca path` for other platform data directories). Optional:
+`AGENT_TAP_MEMO_POLL_SECONDS` adjusts how often the indexer checks for updates
+(default `2`).
+
 ## Common Commands
 
 ```bash
@@ -227,6 +267,11 @@ agent-tap live
 # Export a trace to Markdown, JSON, or HTML
 agent-tap export ./.traces/2026-05-06/trace_120137.jsonl -o report.md
 agent-tap export ./.traces/2026-05-06/trace_120137.jsonl --format html
+
+# Session note index (multi-machine trace annotations)
+agent-tap memo up
+agent-tap memo run "git status -sb"
+agent-tap memo down
 ```
 
 Use `agent-tap --help` or `agent-tap run --help` for the full CLI reference.
