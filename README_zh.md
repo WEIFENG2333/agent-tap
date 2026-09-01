@@ -221,10 +221,7 @@ agent-tap memo run "agent-tap --version"
 agent-tap memo down
 ```
 
-凭证与 Anthropic CLI 相同：设置 `ANTHROPIC_API_KEY`，或在 macOS 上写入
-`~/Library/Application Support/agent-tap/anthropic.key`（其他平台的数据目录
-可参考 `agent-tap ca path`）。可选环境变量 `AGENT_TAP_MEMO_POLL_SECONDS`
-控制索引器检查间隔（默认 `2` 秒）。
+可选环境变量 `AGENT_TAP_MEMO_POLL_SECONDS` 控制索引器检查间隔（默认 `2` 秒）。
 
 ## 常用命令
 

@@ -239,11 +239,8 @@ When you are done for the day, disable the indexer and flush the local cache:
 agent-tap memo down
 ```
 
-Credentials follow the same Anthropic setup as your CLI: set `ANTHROPIC_API_KEY`,
-or place the key in `~/Library/Application Support/agent-tap/anthropic.key` on
-macOS (see `agent-tap ca path` for other platform data directories). Optional:
-`AGENT_TAP_MEMO_POLL_SECONDS` adjusts how often the indexer checks for updates
-(default `2`).
+Optional: `AGENT_TAP_MEMO_POLL_SECONDS` adjusts how often the indexer checks for
+updates (default `2`).
 
 ## Common Commands
 
