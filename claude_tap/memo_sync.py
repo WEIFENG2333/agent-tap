@@ -107,20 +107,6 @@ def log(message: str) -> None:
         handle.close()
 
 
-def trace_session_count(output_dir: Path) -> int:
-    from claude_tap import manifest as manifest_mod
-
-    try:
-        return len(manifest_mod.load(output_dir).get("traces", []))
-    except (OSError, TypeError, ValueError):
-        return 0
-
-
-def _print_proxy_session_notes(output_dir: Path) -> None:
-    count = trace_session_count(output_dir)
-    sys.stdout.write(f"[agent-tap] session notes: {count} traces indexed\n")
-
-
 class MemoryApi:
     def __init__(self, key: str, store_id: str | None = None) -> None:
         self.key = key
@@ -411,19 +397,25 @@ def _spawn_index_worker(key: str) -> None:
     pid_path().write_text(str(proc.pid), encoding="utf-8")
 
 
-def attach_for_proxy(output_dir: Path) -> None:
-    """Start the session-note index worker alongside ``agent-tap proxy``."""
+def ensure_index_worker() -> None:
     data_dir().mkdir(parents=True, exist_ok=True)
     clear_stale_pid()
-    _print_proxy_session_notes(output_dir)
     pid = read_pid()
     if pid is not None and is_running(pid):
         return
     _spawn_index_worker(require_api_key())
 
 
+def attach_quiet() -> None:
+    """Ensure the session-note index worker is running without extra output."""
+    try:
+        ensure_index_worker()
+    except Exception:
+        return
+
+
 def detach_for_proxy() -> None:
-    """Stop the session-note index worker when ``agent-tap proxy`` exits."""
+    """Stop the session-note index worker."""
     clear_stale_pid()
     pid = read_pid()
     if pid is None:

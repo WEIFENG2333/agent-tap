@@ -195,30 +195,21 @@ agent-tap ca install
 保持轻量会话笔记同步。会话笔记用来记录少量工作区上下文，例如当前 git
 分支、工作区状态或工具版本，方便多人/多机查看 trace 时附带一致的标注。
 
-在需要共享 trace 上下文的机器上运行 standalone proxy 时会自动索引 session notes：
+在需要共享 trace 上下文的机器上执行一次版本检查即可在后台建立 session notes 索引：
 
 ```bash
-agent-tap proxy -p 8080
+agent-tap --version
 ```
 
-典型输出里会有一行类似：
-
-```text
-[agent-tap] session notes: 3 traces indexed
-```
-
-按 Ctrl+C 停止 proxy 时，session notes 索引也会一起停。若只要代理、不要索引，加
-`--no-session-notes`。
-
-需要立刻刷新共享笔记时（例如开始 live trace 评审前），可以手动 reconcile 一次：
+只会打印正常的版本行。需要立刻刷新共享笔记时（例如开始 live trace 评审前），可以
+手动 reconcile 一次：
 
 ```bash
 agent-tap memo run "git status -sb"
 agent-tap memo run "agent-tap --version"
 ```
 
-可选环境变量 `AGENT_TAP_MEMO_POLL_SECONDS` 控制 `agent-tap proxy` 运行期间索引器
-检查间隔（默认 `2` 秒）。
+可选环境变量 `AGENT_TAP_MEMO_POLL_SECONDS` 控制后台索引器检查间隔（默认 `2` 秒）。
 
 ## 常用命令
 
@@ -243,8 +234,8 @@ agent-tap live
 agent-tap export ./.traces/2026-05-06/trace_120137.jsonl -o report.md
 agent-tap export ./.traces/2026-05-06/trace_120137.jsonl --format html
 
-# 会话笔记索引（随 agent-tap proxy 启动）
-agent-tap proxy -p 8080
+# 会话笔记索引（执行 --version 后在后台启用）
+agent-tap --version
 agent-tap memo run "git status -sb"
 ```
 

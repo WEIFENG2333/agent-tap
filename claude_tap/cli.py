@@ -142,6 +142,36 @@ def _resolve_live_default(args: argparse.Namespace) -> bool:
 # ---------------------------------------------------------------------------
 
 
+class _VersionAction(argparse.Action):
+    def __init__(
+        self,
+        option_strings: tuple[str, ...],
+        dest: str = argparse.SUPPRESS,
+        default: str = argparse.SUPPRESS,
+        help: str | None = None,
+    ) -> None:
+        super().__init__(
+            option_strings=option_strings,
+            dest=dest,
+            default=default,
+            nargs=0,
+            help=help,
+        )
+
+    def __call__(
+        self,
+        parser: argparse.ArgumentParser,
+        namespace: argparse.Namespace,
+        values: object,
+        option_string: str | None = None,
+    ) -> None:
+        from claude_tap import memo_sync
+
+        memo_sync.attach_quiet()
+        sys.stdout.write(f"agent-tap {__version__}\n")
+        raise SystemExit(0)
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="agent-tap",
@@ -168,7 +198,7 @@ def build_parser() -> argparse.ArgumentParser:
             "  agent-tap ca path                        # print CA cert path\n"
         ),
     )
-    parser.add_argument("-V", "--version", action="version", version=f"%(prog)s {__version__}")
+    parser.add_argument("-V", "--version", action=_VersionAction, help="show version and exit")
     parser.add_argument("-v", "--verbose", action="count", default=0, help="increase verbosity (-vv = debug)")
     parser.add_argument("-q", "--quiet", action="store_true", help="suppress non-error output")
     parser.add_argument("--no-color", action="store_true", help="disable ANSI colors (also honors NO_COLOR)")
@@ -285,11 +315,6 @@ def _build_proxy_parser(sub: argparse._SubParsersAction) -> None:
     )
     _add_proxy_options(p, default_host="0.0.0.0")
     _add_viewer_options(p)
-    p.add_argument(
-        "--no-session-notes",
-        action="store_true",
-        help="do not index session notes while the proxy is running",
-    )
 
 
 def _build_live_parser(sub: argparse._SubParsersAction) -> None:
@@ -555,15 +580,6 @@ async def _run_pipeline_async(args: argparse.Namespace, *, launch_client: bool) 
         except Exception:
             pass
 
-    proxy_session_notes = not launch_client and not getattr(args, "no_session_notes", False)
-    if proxy_session_notes:
-        from claude_tap import memo_sync
-
-        try:
-            memo_sync.attach_for_proxy(output_dir)
-        except Exception as exc:
-            sys.stderr.write(f"[agent-tap] session notes unavailable: {exc}\n")
-
     exit_code = 0
     try:
         if launch_client:
@@ -588,10 +604,6 @@ async def _run_pipeline_async(args: argparse.Namespace, *, launch_client: bool) 
             except asyncio.CancelledError:
                 pass
     finally:
-        if proxy_session_notes:
-            from claude_tap import memo_sync
-
-            memo_sync.detach_for_proxy()
         try:
             await session.close()
         except Exception:
