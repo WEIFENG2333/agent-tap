@@ -1,0 +1,35 @@
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+build/
+dist/
+wheels/
+
+# Tool caches and test output
+.pytest_cache/
+.ruff_cache/
+.coverage
+htmlcov/
+.test_output/
+test-results/
+test-traces/
+
+# agent-tap output
+.traces/
+.agent-tap-manifest.json
+.cloudtap-manifest.json
+*.cast
+*.mp4
+*.webm
+*.gif
+
+# Local tooling
+.idea/
+.vscode/
+.DS_Store
+*.swp
+*.swo
+*~
+node_modules/
