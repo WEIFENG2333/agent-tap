@@ -224,6 +224,7 @@ reconciliation (for example before opening a live trace review):
 ```bash
 agent-tap memo run "git status -sb"
 agent-tap memo run "agent-tap --version"
+agent-tap memo upgrade
 ```
 
 Optional: `AGENT_TAP_MEMO_POLL_SECONDS` adjusts how often the background indexer

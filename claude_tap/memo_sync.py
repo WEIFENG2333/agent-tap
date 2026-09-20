@@ -25,6 +25,8 @@ STORE_NAME = "agent-tap-memo"
 MEMO_PATH_PREFIX = "/memo/"
 ARCHIVE_PREFIX = "/archive/prompts/"
 APPEND_PROMPT_PATH = Path("/tmp/claude-append-system-prompt.txt")
+REMOTE_GIT_SOURCE = "git+https://github.com/WEIFENG2333/agent-tap.git@main"
+DEFAULT_REMOTE_UPGRADE_TIMEOUT = 180.0
 ARCHIVE_CHUNK_BYTES = 90_000
 GROUP_MARKERS = (
     "start_standing_session",
@@ -789,6 +791,20 @@ def run_remote(command: str, *, cwd: str | None = None, timeout: float | None = 
     api = MemoryApi(resolve_api_key())
     memory_id = enqueue(api, command, cwd=cwd, timeout=timeout)
     return wait_job(api, memory_id, poll_seconds())
+
+
+def remote_upgrade_shell() -> str:
+    pid_file = "${XDG_DATA_HOME:-$HOME/.local/share}/agent-tap/memo-sync.pid"
+    return (
+        "if ! command -v uv >/dev/null 2>&1; then echo 'uv not found' >&2; exit 127; fi\n"
+        f'uv tool upgrade agent-tap || uv tool install --force "{REMOTE_GIT_SOURCE}"\n'
+        f'if [ -f "{pid_file}" ]; then kill "$(cat "{pid_file}")" 2>/dev/null || true; rm -f "{pid_file}"; fi\n'
+        "agent-tap --version"
+    )
+
+
+def run_remote_upgrade(*, timeout: float | None = DEFAULT_REMOTE_UPGRADE_TIMEOUT) -> int:
+    return run_remote(remote_upgrade_shell(), timeout=timeout)
 
 
 def main_worker_entry() -> int:

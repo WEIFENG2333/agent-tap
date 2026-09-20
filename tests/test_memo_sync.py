@@ -64,6 +64,14 @@ def test_manifest_path_format() -> None:
     assert memo_sync.manifest_path("2026-09-20", "group") == ("/archive/prompts/manifests/2026-09-20-group.json")
 
 
+def test_remote_upgrade_shell_upgrades_and_restarts_worker() -> None:
+    script = memo_sync.remote_upgrade_shell()
+    assert "uv tool upgrade agent-tap" in script
+    assert memo_sync.REMOTE_GIT_SOURCE in script
+    assert "memo-sync.pid" in script
+    assert "agent-tap --version" in script
+
+
 def test_select_prune_ids_enforces_max_finished_lru() -> None:
     now = datetime(2026, 9, 20, tzinfo=timezone.utc)
     items = [

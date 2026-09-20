@@ -81,6 +81,7 @@ agent-tap memo run 'pwd'
 agent-tap memo run 'git status -sb'
 agent-tap memo stats
 agent-tap memo prune
+agent-tap memo upgrade
 agent-tap memo prompt list
 agent-tap memo prompt pull --latest
 ```

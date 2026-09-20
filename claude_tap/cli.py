@@ -11,6 +11,7 @@ Top-level commands::
     memo run           One-off session note reconciliation
     memo prune         Delete old finished session notes from Memory
     memo stats         Show session note counts in Memory
+    memo upgrade       Upgrade agent-tap in the remote container
     memo prompt list   List archived append-system-prompt captures
     memo prompt pull   Pull an archived append prompt to snapshots/
 
@@ -405,6 +406,16 @@ def _build_memo_parser(sub: argparse._SubParsersAction) -> None:
     actions.add_parser(
         "stats",
         help="show session note counts in the shared Memory store",
+    )
+    upgrade = actions.add_parser(
+        "upgrade",
+        help="upgrade agent-tap in the remote Claude container",
+    )
+    upgrade.add_argument(
+        "--timeout",
+        type=float,
+        default=180.0,
+        help="timeout in seconds (default: %(default)g)",
     )
     prompt = actions.add_parser(
         "prompt",
@@ -871,6 +882,8 @@ def _run_memo(args: argparse.Namespace) -> int:
             parts = [f"{key}={value}" for key, value in sorted(counts.items())]
             sys.stdout.write("[agent-tap] session notes: " + " ".join(parts) + "\n")
             return 0
+        if args.memo_action == "upgrade":
+            return memo_sync.run_remote_upgrade(timeout=args.timeout)
         if args.memo_action == "prompt":
             return _run_memo_prompt(args)
     except (memo_sync.ApiError, RuntimeError, ValueError) as exc:
