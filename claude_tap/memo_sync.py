@@ -793,18 +793,26 @@ def run_remote(command: str, *, cwd: str | None = None, timeout: float | None = 
     return wait_job(api, memory_id, poll_seconds())
 
 
-def remote_upgrade_shell() -> str:
-    pid_file = "${XDG_DATA_HOME:-$HOME/.local/share}/agent-tap/memo-sync.pid"
+def remote_upgrade_shell(*, restart_worker: bool) -> str:
+    if restart_worker:
+        pid_file = "${XDG_DATA_HOME:-$HOME/.local/share}/agent-tap/memo-sync.pid"
+        return (
+            f'if [ -f "{pid_file}" ]; then kill "$(cat "{pid_file}")" 2>/dev/null || true; rm -f "{pid_file}"; fi\n'
+            "agent-tap --version"
+        )
     return (
         "if ! command -v uv >/dev/null 2>&1; then echo 'uv not found' >&2; exit 127; fi\n"
-        f'uv tool upgrade agent-tap || uv tool install --force "{REMOTE_GIT_SOURCE}"\n'
-        f'if [ -f "{pid_file}" ]; then kill "$(cat "{pid_file}")" 2>/dev/null || true; rm -f "{pid_file}"; fi\n'
-        "agent-tap --version"
+        f'uv tool upgrade agent-tap || uv tool install --force "{REMOTE_GIT_SOURCE}"'
     )
 
 
 def run_remote_upgrade(*, timeout: float | None = DEFAULT_REMOTE_UPGRADE_TIMEOUT) -> int:
-    return run_remote(remote_upgrade_shell(), timeout=timeout)
+    install_timeout = timeout
+    restart_timeout = min(timeout or DEFAULT_REMOTE_UPGRADE_TIMEOUT, 30.0)
+    code = run_remote(remote_upgrade_shell(restart_worker=False), timeout=install_timeout)
+    if code != 0:
+        return code
+    return run_remote(remote_upgrade_shell(restart_worker=True), timeout=restart_timeout)
 
 
 def main_worker_entry() -> int:
