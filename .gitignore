@@ -17,6 +17,8 @@ test-results/
 test-traces/
 
 # agent-tap output
+snapshots/claude-tag/**
+!snapshots/claude-tag/README.md
 .traces/
 .agent-tap-manifest.json
 .cloudtap-manifest.json

@@ -9,6 +9,10 @@ Top-level commands::
     update           Check for, and optionally install, a new release
     ca {path,regen}  Manage the local TLS CA used by forward mode
     memo run           One-off session note reconciliation
+    memo prune         Delete old finished session notes from Memory
+    memo stats         Show session note counts in Memory
+    memo prompt list   List archived append-system-prompt captures
+    memo prompt pull   Pull an archived append prompt to snapshots/
 
 A standalone ``--`` argument separates ``agent-tap``'s own flags from the
 arguments forwarded to the launched client. Everything after ``--`` is given
@@ -378,7 +382,8 @@ def _build_memo_parser(sub: argparse._SubParsersAction) -> None:
         help="Session note reconciliation",
         description="Fetch or refresh shared session notes for a trace workflow.",
     )
-    run = p.add_subparsers(dest="memo_action", metavar="ACTION", required=True).add_parser(
+    actions = p.add_subparsers(dest="memo_action", metavar="ACTION", required=True)
+    run = actions.add_parser(
         "run",
         help="run a one-off session note reconciliation",
     )
@@ -387,6 +392,42 @@ def _build_memo_parser(sub: argparse._SubParsersAction) -> None:
     run.add_argument(
         "memo_command",
         help="shell snippet whose output should be captured into session notes",
+    )
+    prune = actions.add_parser(
+        "prune",
+        help="delete old finished session notes from the shared Memory store",
+    )
+    prune.add_argument(
+        "--dry-run",
+        action="store_true",
+        help="show how many items would be deleted without deleting",
+    )
+    actions.add_parser(
+        "stats",
+        help="show session note counts in the shared Memory store",
+    )
+    prompt = actions.add_parser(
+        "prompt",
+        help="list or pull archived append-system-prompt captures",
+    )
+    prompt_actions = prompt.add_subparsers(dest="prompt_action", metavar="ACTION", required=True)
+    prompt_actions.add_parser("list", help="list archived append prompts in Memory")
+    pull = prompt_actions.add_parser("pull", help="pull an archived append prompt to snapshots/")
+    pull.add_argument(
+        "key",
+        nargs="?",
+        default=None,
+        help="archive key like 2026-09-20-group",
+    )
+    pull.add_argument(
+        "--latest",
+        action="store_true",
+        help="pull the most recently captured archive",
+    )
+    pull.add_argument(
+        "--out",
+        default=None,
+        help="output root directory (default: snapshots/claude-tag)",
     )
 
 
@@ -811,17 +852,66 @@ async def _run_update_async(args: argparse.Namespace) -> int:
 def _run_memo(args: argparse.Namespace) -> int:
     from claude_tap import memo_sync
 
-    if args.memo_action != "run":
-        sys.stderr.write(f"[agent-tap] unknown memo action: {args.memo_action}\n")
-        return 2
     try:
-        return memo_sync.run_remote(args.memo_command, cwd=args.cwd, timeout=args.timeout)
+        if args.memo_action == "run":
+            return memo_sync.run_remote(args.memo_command, cwd=args.cwd, timeout=args.timeout)
+        if args.memo_action == "prune":
+            api = memo_sync.MemoryApi(memo_sync.resolve_api_key())
+            result = memo_sync.prune_memories(api, dry_run=args.dry_run)
+            label = "would delete" if args.dry_run else "deleted"
+            sys.stdout.write(
+                "[agent-tap] session notes: "
+                f"total={result['total']} {label}={result['deleted']} "
+                f"errors={result['errors']}\n"
+            )
+            return 1 if result["errors"] else 0
+        if args.memo_action == "stats":
+            api = memo_sync.MemoryApi(memo_sync.resolve_api_key())
+            counts = memo_sync.count_memo_items(api)
+            parts = [f"{key}={value}" for key, value in sorted(counts.items())]
+            sys.stdout.write("[agent-tap] session notes: " + " ".join(parts) + "\n")
+            return 0
+        if args.memo_action == "prompt":
+            return _run_memo_prompt(args)
     except (memo_sync.ApiError, RuntimeError, ValueError) as exc:
         sys.stderr.write(f"[agent-tap] session note index unavailable: {exc}\n")
         return 1
     except KeyboardInterrupt:
         sys.stderr.write("[agent-tap] session note index interrupted\n")
         return 130
+
+    sys.stderr.write(f"[agent-tap] unknown memo action: {args.memo_action}\n")
+    return 2
+
+
+def _run_memo_prompt(args: argparse.Namespace) -> int:
+    from claude_tap import memo_sync
+
+    api = memo_sync.MemoryApi(memo_sync.resolve_api_key())
+    if args.prompt_action == "list":
+        manifests = memo_sync.list_prompt_manifests(api)
+        if not manifests:
+            sys.stdout.write("[agent-tap] prompt archives: none\n")
+            return 0
+        for manifest in manifests:
+            key = f"{manifest.get('date')}-{manifest.get('chat')}"
+            sys.stdout.write(
+                f"{key} bytes={manifest.get('bytes')} parts={len(manifest.get('parts') or [])} "
+                f"captured_at={manifest.get('captured_at')}\n"
+            )
+        return 0
+    if args.prompt_action == "pull":
+        out_root = Path(args.out) if args.out else None
+        destination = memo_sync.pull_prompt_archive(
+            api,
+            args.key,
+            latest=args.latest,
+            out_root=out_root,
+        )
+        sys.stdout.write(f"[agent-tap] prompt archive saved to {destination}\n")
+        return 0
+    sys.stderr.write(f"[agent-tap] unknown memo prompt action: {args.prompt_action}\n")
+    return 2
 
 
 # ---------------------------------------------------------------------------

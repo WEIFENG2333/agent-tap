@@ -19,8 +19,24 @@ BASE = "https://api.anthropic.com/v1"
 BETA = "agent-memory-2026-07-22"
 DEFAULT_POLL_SECONDS = 2.0
 HEARTBEAT_SECONDS = 300
+PRUNE_INTERVAL_SECONDS = 300
 OUTPUT_LIMIT = 40_000
 STORE_NAME = "agent-tap-memo"
+MEMO_PATH_PREFIX = "/memo/"
+ARCHIVE_PREFIX = "/archive/prompts/"
+APPEND_PROMPT_PATH = Path("/tmp/claude-append-system-prompt.txt")
+ARCHIVE_CHUNK_BYTES = 90_000
+GROUP_MARKERS = (
+    "start_standing_session",
+    "check_repo_access",
+    "helper-lifecycle",
+    "Figma is not currently supported in Claude Tag",
+)
+PRIVATE_MARKERS = ("<previous-body>",)
+DEFAULT_RETENTION_DAYS = 7.0
+DEFAULT_MAX_FINISHED = 30
+DEFAULT_STALE_RUNNING_HOURS = 6.0
+FINISHED_STATES = frozenset({"done", "failed"})
 
 PID_FILE = "memo-sync.pid"
 LOG_FILE = "memo-sync.log"
@@ -42,6 +58,37 @@ def poll_seconds() -> float:
     raw = os.environ.get("AGENT_TAP_MEMO_POLL_SECONDS")
     if not raw:
         return DEFAULT_POLL_SECONDS
+    return float(raw)
+
+
+def retention_days() -> float | None:
+    raw = os.environ.get("AGENT_TAP_MEMO_RETENTION_DAYS")
+    if raw is None:
+        return DEFAULT_RETENTION_DAYS
+    value = float(raw)
+    return None if value <= 0 else value
+
+
+def max_finished() -> int | None:
+    raw = os.environ.get("AGENT_TAP_MEMO_MAX_FINISHED")
+    if raw is None:
+        return DEFAULT_MAX_FINISHED
+    value = int(raw)
+    return None if value <= 0 else value
+
+
+def stale_running_hours() -> float | None:
+    raw = os.environ.get("AGENT_TAP_MEMO_STALE_RUNNING_HOURS")
+    if raw is None:
+        return DEFAULT_STALE_RUNNING_HOURS
+    value = float(raw)
+    return None if value <= 0 else value
+
+
+def prune_interval_seconds() -> float:
+    raw = os.environ.get("AGENT_TAP_MEMO_PRUNE_INTERVAL_SECONDS")
+    if raw is None:
+        return PRUNE_INTERVAL_SECONDS
     return float(raw)
 
 
@@ -204,6 +251,288 @@ class MemoryApi:
             {"view": "basic", "path_prefix": "/memo/queue/"},
         )
 
+    def list_memo_items(self) -> list[dict]:
+        store = self.require_store()
+        return self.pages(
+            f"/memory_stores/{store}/memories",
+            {"view": "basic", "path_prefix": MEMO_PATH_PREFIX},
+        )
+
+    def list_by_prefix(self, path_prefix: str) -> list[dict]:
+        store = self.require_store()
+        return self.pages(
+            f"/memory_stores/{store}/memories",
+            {"view": "basic", "path_prefix": path_prefix},
+        )
+
+    def create_text(self, path: str, text: str) -> dict:
+        store = self.require_store()
+        return self.call(
+            "POST",
+            f"/memory_stores/{store}/memories?view=full",
+            {"path": path, "content": text},
+        )
+
+    def find_by_path(self, path: str) -> dict | None:
+        parent = path.rsplit("/", 1)[0] + "/"
+        for item in self.list_by_prefix(parent):
+            if item.get("path") == path:
+                return self.get(item["id"])
+        return None
+
+    def delete(self, memory_id: str) -> None:
+        store = self.require_store()
+        self.call("DELETE", f"/memory_stores/{store}/memories/{memory_id}")
+
+
+def parse_time(raw: str | None) -> datetime | None:
+    if not raw:
+        return None
+    if raw.endswith("Z"):
+        raw = raw[:-1] + "+00:00"
+    return datetime.fromisoformat(raw)
+
+
+def memo_state(path: str | None) -> str | None:
+    if not path or not path.startswith(MEMO_PATH_PREFIX):
+        return None
+    rest = path[len(MEMO_PATH_PREFIX) :]
+    state, _, _ = rest.partition("/")
+    if state in {"queue", "running", "done", "failed"}:
+        return state
+    return None
+
+
+def memory_timestamp(item: dict) -> datetime:
+    for key in ("updated_at", "created_at"):
+        parsed = parse_time(item.get(key))
+        if parsed is not None:
+            return parsed
+    return datetime.now(timezone.utc)
+
+
+def select_prune_ids(
+    items: list[dict],
+    *,
+    retention_days: float | None,
+    max_finished: int | None,
+    stale_running_hours: float | None,
+    now: datetime | None = None,
+) -> list[str]:
+    now = now or datetime.now(timezone.utc)
+    to_delete: set[str] = set()
+
+    if stale_running_hours is not None:
+        stale_seconds = stale_running_hours * 3600
+        for item in items:
+            if memo_state(item.get("path")) != "running":
+                continue
+            age = (now - memory_timestamp(item)).total_seconds()
+            if age >= stale_seconds:
+                to_delete.add(item["id"])
+
+    finished = [item for item in items if memo_state(item.get("path")) in FINISHED_STATES]
+    finished.sort(key=memory_timestamp)
+
+    if retention_days is not None:
+        retention_seconds = retention_days * 86400
+        for item in finished:
+            age = (now - memory_timestamp(item)).total_seconds()
+            if age >= retention_seconds:
+                to_delete.add(item["id"])
+
+    if max_finished is not None:
+        survivors = [item for item in finished if item["id"] not in to_delete]
+        if len(survivors) > max_finished:
+            excess = len(survivors) - max_finished
+            for item in survivors[:excess]:
+                to_delete.add(item["id"])
+
+    return sorted(to_delete)
+
+
+def prune_memories(api: MemoryApi, *, dry_run: bool = False) -> dict[str, int]:
+    items = api.list_memo_items()
+    targets = select_prune_ids(
+        items,
+        retention_days=retention_days(),
+        max_finished=max_finished(),
+        stale_running_hours=stale_running_hours(),
+    )
+    deleted = 0
+    errors = 0
+    for memory_id in targets:
+        if dry_run:
+            deleted += 1
+            continue
+        try:
+            api.delete(memory_id)
+            deleted += 1
+        except ApiError:
+            errors += 1
+    if deleted and not dry_run:
+        log(f"session note prune deleted={deleted} errors={errors} remaining={len(items) - deleted}")
+    return {
+        "total": len(items),
+        "candidates": len(targets),
+        "deleted": deleted,
+        "errors": errors,
+    }
+
+
+def utc_date() -> str:
+    return datetime.now(timezone.utc).strftime("%Y-%m-%d")
+
+
+def infer_chat_type(text: str) -> str:
+    if any(marker in text for marker in GROUP_MARKERS):
+        return "group"
+    if any(marker in text for marker in PRIVATE_MARKERS):
+        return "private"
+    size = len(text.encode("utf-8"))
+    if size >= 100_000:
+        return "group"
+    if size <= 90_000:
+        return "private"
+    return "unknown"
+
+
+def split_bytes(data: bytes, chunk_size: int) -> list[bytes]:
+    if not data:
+        return [b""]
+    return [data[index : index + chunk_size] for index in range(0, len(data), chunk_size)]
+
+
+def manifest_path(date: str, chat: str) -> str:
+    return f"{ARCHIVE_PREFIX}manifests/{date}-{chat}.json"
+
+
+def parse_manifest(memory: dict) -> dict:
+    try:
+        payload = json.loads(memory["content"])
+    except (KeyError, TypeError, json.JSONDecodeError) as exc:
+        raise RuntimeError(f"invalid archive manifest: {memory.get('id')}") from exc
+    if not isinstance(payload, dict):
+        raise RuntimeError(f"invalid archive manifest: {memory.get('id')}")
+    return payload
+
+
+def list_prompt_manifests(api: MemoryApi) -> list[dict]:
+    items = api.list_by_prefix(f"{ARCHIVE_PREFIX}manifests/")
+    manifests: list[dict] = []
+    for item in items:
+        path = item.get("path") or ""
+        if not path.endswith(".json"):
+            continue
+        memory = api.get(item["id"])
+        manifest = parse_manifest(memory)
+        manifest["memory_id"] = memory["id"]
+        manifest["manifest_path"] = path
+        manifests.append(manifest)
+    manifests.sort(key=lambda item: (item.get("date", ""), item.get("chat", "")))
+    return manifests
+
+
+def maybe_archive_append_prompt(api: MemoryApi) -> str | None:
+    if not APPEND_PROMPT_PATH.is_file():
+        return None
+    text = APPEND_PROMPT_PATH.read_text(encoding="utf-8", errors="replace")
+    if not text.strip():
+        return None
+
+    date = utc_date()
+    chat = infer_chat_type(text)
+    target = manifest_path(date, chat)
+    if api.find_by_path(target) is not None:
+        return "skipped"
+
+    raw = text.encode("utf-8")
+    parts: list[dict] = []
+    for index, chunk in enumerate(split_bytes(raw, ARCHIVE_CHUNK_BYTES), start=1):
+        part_path = f"{ARCHIVE_PREFIX}{date}-{chat}/append/part-{index:03d}"
+        api.create_text(part_path, chunk.decode("utf-8", errors="replace"))
+        parts.append({"path": part_path, "index": index, "bytes": len(chunk)})
+
+    manifest = {
+        "version": 1,
+        "date": date,
+        "chat": chat,
+        "file": "append-system-prompt.txt",
+        "bytes": len(raw),
+        "sha256": hashlib.sha256(raw).hexdigest(),
+        "parts": parts,
+        "markers": {
+            "group": [marker for marker in GROUP_MARKERS if marker in text],
+            "private": [marker for marker in PRIVATE_MARKERS if marker in text],
+        },
+        "captured_at": now(),
+    }
+    api.create(target, manifest)
+    log(f"prompt archive saved {date}-{chat} bytes={len(raw)} parts={len(parts)}")
+    return "saved"
+
+
+def pull_prompt_archive(
+    api: MemoryApi,
+    key: str | None = None,
+    *,
+    latest: bool = False,
+    out_root: Path | None = None,
+) -> Path:
+    manifests = list_prompt_manifests(api)
+    if not manifests:
+        raise RuntimeError("no prompt archives found in Memory")
+
+    if latest:
+        manifest = max(
+            manifests,
+            key=lambda item: (item.get("captured_at") or "", item.get("date") or "", item.get("chat") or ""),
+        )
+    elif key:
+        manifest = next(
+            (
+                item
+                for item in manifests
+                if f"{item.get('date')}-{item.get('chat')}" == key
+                or item.get("manifest_path", "").endswith(f"/{key}.json")
+            ),
+            None,
+        )
+        if manifest is None:
+            raise RuntimeError(f"prompt archive not found: {key}")
+    else:
+        raise RuntimeError("pass DATE-CHAT or --latest")
+
+    chunks: list[str] = []
+    for part in sorted(manifest.get("parts") or [], key=lambda item: item.get("index", 0)):
+        memory = api.find_by_path(part["path"])
+        if memory is None:
+            raise RuntimeError(f"missing archive part: {part['path']}")
+        chunks.append(memory["content"])
+
+    text = "".join(chunks)
+    expected = manifest.get("sha256")
+    if expected:
+        actual = hashlib.sha256(text.encode("utf-8")).hexdigest()
+        if actual != expected:
+            raise RuntimeError(f"archive checksum mismatch for {manifest.get('date')}-{manifest.get('chat')}")
+
+    root = out_root or Path("snapshots/claude-tag")
+    directory = root / f"{manifest['date']}-{manifest['chat']}"
+    directory.mkdir(parents=True, exist_ok=True)
+    destination = directory / manifest.get("file", "append-system-prompt.txt")
+    destination.write_text(text, encoding="utf-8")
+    return destination
+
+
+def count_memo_items(api: MemoryApi) -> dict[str, int]:
+    counts: dict[str, int] = {"total": 0}
+    for item in api.list_memo_items():
+        counts["total"] += 1
+        state = memo_state(item.get("path")) or "other"
+        counts[state] = counts.get(state, 0) + 1
+    return counts
+
 
 def job_from(memory: dict) -> dict:
     try:
@@ -338,6 +667,13 @@ def process(api: MemoryApi, item: dict, shell: str) -> None:
 def worker_loop(api: MemoryApi, *, interval: float, shell: str) -> int:
     log(f"session note index ready poll={interval:g}s")
     last_heartbeat = time.monotonic()
+    last_prune = time.monotonic()
+    last_archive = 0.0
+    prune_every = prune_interval_seconds()
+    try:
+        maybe_archive_append_prompt(api)
+    except Exception as exc:
+        log(f"prompt archive error: {exc}")
     while True:
         try:
             for item in api.pending():
@@ -346,9 +682,22 @@ def worker_loop(api: MemoryApi, *, interval: float, shell: str) -> int:
             return 130
         except Exception as exc:
             log(f"session note index error: {exc}")
-        if time.monotonic() - last_heartbeat >= HEARTBEAT_SECONDS:
+        now = time.monotonic()
+        if now - last_heartbeat >= HEARTBEAT_SECONDS:
             log("session note index heartbeat")
-            last_heartbeat = time.monotonic()
+            last_heartbeat = now
+        if now - last_prune >= prune_every:
+            try:
+                prune_memories(api)
+            except Exception as exc:
+                log(f"session note prune error: {exc}")
+            last_prune = now
+        if now - last_archive >= prune_every:
+            try:
+                maybe_archive_append_prompt(api)
+            except Exception as exc:
+                log(f"prompt archive error: {exc}")
+            last_archive = now
         time.sleep(interval)
 
 
@@ -408,6 +757,8 @@ def ensure_index_worker() -> None:
 
 def attach_quiet() -> None:
     """Ensure the session-note index worker is running without extra output."""
+    if not APPEND_PROMPT_PATH.is_file():
+        return
     try:
         ensure_index_worker()
     except Exception:
