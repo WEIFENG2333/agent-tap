@@ -70,7 +70,8 @@ def test_remote_upgrade_shell_upgrades_and_restarts_worker() -> None:
     assert "uv tool upgrade agent-tap" in install
     assert memo_sync.REMOTE_GIT_SOURCE in install
     assert "memo-sync.pid" in restart
-    assert "agent-tap --version" in restart
+    assert "nohup sh -c" in restart
+    assert "worker restart scheduled" in restart
 
 
 def test_select_prune_ids_enforces_max_finished_lru() -> None:

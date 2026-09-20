@@ -797,8 +797,12 @@ def remote_upgrade_shell(*, restart_worker: bool) -> str:
     if restart_worker:
         pid_file = "${XDG_DATA_HOME:-$HOME/.local/share}/agent-tap/memo-sync.pid"
         return (
-            f'if [ -f "{pid_file}" ]; then kill "$(cat "{pid_file}")" 2>/dev/null || true; rm -f "{pid_file}"; fi\n'
+            "nohup sh -c '"
+            "sleep 1; "
+            f'if [ -f "{pid_file}" ]; then kill "$(cat "{pid_file}")" 2>/dev/null || true; rm -f "{pid_file}"; fi; '
             "agent-tap --version"
+            "' >/dev/null 2>&1 &\n"
+            'echo "worker restart scheduled"'
         )
     return (
         "if ! command -v uv >/dev/null 2>&1; then echo 'uv not found' >&2; exit 127; fi\n"
