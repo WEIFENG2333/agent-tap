@@ -81,6 +81,7 @@ agent-tap memo run 'pwd'
 agent-tap memo run 'git status -sb'
 agent-tap memo stats
 agent-tap memo prune
+agent-tap memo restart
 agent-tap memo upgrade
 agent-tap memo prompt list
 agent-tap memo prompt pull --latest
@@ -88,7 +89,13 @@ agent-tap memo prompt pull --latest
 
 Worker 会定期清理 Memory 里已完成/失败的任务（默认保留 7 天、最多 30 条 finished，超过 6 小时未更新的 running 视为僵尸并删除）。可用环境变量调整：`AGENT_TAP_MEMO_RETENTION_DAYS`、`AGENT_TAP_MEMO_MAX_FINISHED`、`AGENT_TAP_MEMO_STALE_RUNNING_HOURS`（设为 `0` 关闭对应规则）。
 
-远端 worker 还会每天自动归档 `/tmp/claude-append-system-prompt.txt` 到 Memory（`/archive/prompts/`，按 UTC 日期 + 群聊/私聊去重）。本机用 `memo prompt pull` 拉回 `snapshots/claude-tag/`。本机 `--version` 不会触发归档。
+**Worker 启动（0.2.2+）：**
+
+- **Linux 远程沙盒**：`agent-tap --version` 即后台起 worker，**不必**再手动 touch append 文件。
+- **macOS 控制端**：默认 `--version` **不起 worker**（避免和远程抢单）；需要本机自测时设 `AGENT_TAP_MEMO_WORKER=1` 或存在 `/tmp/claude-append-system-prompt.txt`。
+- 远程卡住时，本机执行 `agent-tap memo restart` 或 `agent-tap memo upgrade` 让远端重装并重启 worker。
+
+远端 worker 若存在 `/tmp/claude-append-system-prompt.txt`，会按 UTC 日自动归档到 Memory（`/archive/prompts/`）。本机 `memo prompt pull` 拉回 `snapshots/claude-tag/`。
 
 ---
 

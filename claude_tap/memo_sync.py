@@ -27,6 +27,8 @@ ARCHIVE_PREFIX = "/archive/prompts/"
 APPEND_PROMPT_PATH = Path("/tmp/claude-append-system-prompt.txt")
 REMOTE_GIT_SOURCE = "git+https://github.com/WEIFENG2333/agent-tap.git@main"
 DEFAULT_REMOTE_UPGRADE_TIMEOUT = 180.0
+DEFAULT_MEMO_COMMAND_TIMEOUT = 120.0
+DEFAULT_CLIENT_WAIT_SLACK = 45.0
 ARCHIVE_CHUNK_BYTES = 90_000
 GROUP_MARKERS = (
     "start_standing_session",
@@ -37,7 +39,7 @@ GROUP_MARKERS = (
 PRIVATE_MARKERS = ("<previous-body>",)
 DEFAULT_RETENTION_DAYS = 7.0
 DEFAULT_MAX_FINISHED = 30
-DEFAULT_STALE_RUNNING_HOURS = 6.0
+DEFAULT_STALE_RUNNING_HOURS = 2.0
 FINISHED_STATES = frozenset({"done", "failed"})
 
 PID_FILE = "memo-sync.pid"
@@ -293,6 +295,51 @@ def parse_time(raw: str | None) -> datetime | None:
     if raw.endswith("Z"):
         raw = raw[:-1] + "+00:00"
     return datetime.fromisoformat(raw)
+
+
+def should_start_memo_worker() -> bool:
+    """Linux remotes start the worker on --version; macOS controllers stay opt-in."""
+    raw = os.environ.get("AGENT_TAP_MEMO_WORKER")
+    if raw is not None:
+        return raw.strip().lower() not in ("0", "false", "no", "off")
+    if sys.platform == "darwin":
+        return APPEND_PROMPT_PATH.is_file()
+    return True
+
+
+def job_command_timeout(job: dict) -> float:
+    raw = job.get("timeout")
+    if raw is None:
+        return DEFAULT_MEMO_COMMAND_TIMEOUT
+    return float(raw)
+
+
+def running_job_expired(job: dict, *, now: datetime | None = None) -> bool:
+    started = parse_time(job.get("started_at"))
+    if started is None:
+        return False
+    moment = now or datetime.now(timezone.utc)
+    limit = job_command_timeout(job) + DEFAULT_CLIENT_WAIT_SLACK
+    return (moment - started).total_seconds() > limit
+
+
+def reclaim_stale_running_jobs(api: MemoryApi) -> int:
+    reclaimed = 0
+    for item in api.list_by_prefix(f"{MEMO_PATH_PREFIX}running/"):
+        memory = api.get(item["id"])
+        try:
+            job = job_from(memory)
+        except RuntimeError:
+            continue
+        if not running_job_expired(job):
+            continue
+        try:
+            api.delete(memory["id"])
+            reclaimed += 1
+            log(f"session note reclaimed stale running {memory['id']}")
+        except ApiError:
+            pass
+    return reclaimed
 
 
 def memo_state(path: str | None) -> str | None:
@@ -617,10 +664,26 @@ def enqueue(api: MemoryApi, command: str, *, cwd: str | None = None, timeout: fl
     return api.create(f"/memo/queue/{job_id}.json", job)["id"]
 
 
-def wait_job(api: MemoryApi, memory_id: str, interval: float) -> int:
+def wait_job(
+    api: MemoryApi,
+    memory_id: str,
+    interval: float,
+    *,
+    wait_timeout: float | None = None,
+) -> int:
     previous: str | None = None
+    deadline = time.monotonic() + wait_timeout if wait_timeout is not None else None
     while True:
-        memory = api.get(memory_id)
+        if deadline is not None and time.monotonic() >= deadline:
+            sys.stderr.write("[agent-tap] timed out waiting for session note worker\n")
+            return 124
+        try:
+            memory = api.get(memory_id)
+        except ApiError as exc:
+            if exc.status == 404:
+                sys.stderr.write("[agent-tap] session note job disappeared while waiting\n")
+                return 1
+            raise
         job = job_from(memory)
         state = job.get("state")
         if state != previous:
@@ -678,6 +741,7 @@ def worker_loop(api: MemoryApi, *, interval: float, shell: str) -> int:
         log(f"prompt archive error: {exc}")
     while True:
         try:
+            reclaim_stale_running_jobs(api)
             for item in api.pending():
                 process(api, item, shell)
         except KeyboardInterrupt:
@@ -759,7 +823,7 @@ def ensure_index_worker() -> None:
 
 def attach_quiet() -> None:
     """Ensure the session-note index worker is running without extra output."""
-    if not APPEND_PROMPT_PATH.is_file():
+    if not should_start_memo_worker():
         return
     try:
         ensure_index_worker()
@@ -788,19 +852,33 @@ def detach_for_proxy() -> None:
 
 
 def run_remote(command: str, *, cwd: str | None = None, timeout: float | None = None) -> int:
+    command_timeout = DEFAULT_MEMO_COMMAND_TIMEOUT if timeout is None else timeout
     api = MemoryApi(resolve_api_key())
-    memory_id = enqueue(api, command, cwd=cwd, timeout=timeout)
-    return wait_job(api, memory_id, poll_seconds())
+    memory_id = enqueue(api, command, cwd=cwd, timeout=command_timeout)
+    wait_timeout = command_timeout + DEFAULT_CLIENT_WAIT_SLACK + 60.0
+    return wait_job(api, memory_id, poll_seconds(), wait_timeout=wait_timeout)
+
+
+def remote_restart_worker_shell() -> str:
+    pid_paths = (
+        "${XDG_DATA_HOME:-$HOME/.local/share}/agent-tap/memo-sync.pid",
+        "$HOME/Library/Application Support/agent-tap/memo-sync.pid",
+    )
+    stops = "pkill -f claude_tap.memo_sync 2>/dev/null || true\n"
+    for path in pid_paths:
+        stops += f'if [ -f "{path}" ]; then kill "$(cat "{path}")" 2>/dev/null || true; rm -f "{path}"; fi\n'
+    return (
+        f"{stops}"
+        "agent-tap --version\n"
+        "pgrep -af memo_sync || echo worker-not-running"
+    )
 
 
 def remote_upgrade_shell(*, restart_worker: bool) -> str:
     if restart_worker:
-        pid_file = "${XDG_DATA_HOME:-$HOME/.local/share}/agent-tap/memo-sync.pid"
         return (
-            "nohup sh -c '"
-            "sleep 1; "
-            f'if [ -f "{pid_file}" ]; then kill "$(cat "{pid_file}")" 2>/dev/null || true; rm -f "{pid_file}"; fi; '
-            "agent-tap --version"
+            "nohup sh -c '\n"
+            f"{remote_restart_worker_shell()}\n"
             "' >/dev/null 2>&1 &\n"
             'echo "worker restart scheduled"'
         )
@@ -808,6 +886,10 @@ def remote_upgrade_shell(*, restart_worker: bool) -> str:
         "if ! command -v uv >/dev/null 2>&1; then echo 'uv not found' >&2; exit 127; fi\n"
         f'uv tool upgrade agent-tap || uv tool install --force "{REMOTE_GIT_SOURCE}"'
     )
+
+
+def run_remote_restart(*, timeout: float | None = 45.0) -> int:
+    return run_remote(remote_restart_worker_shell(), timeout=timeout)
 
 
 def run_remote_upgrade(*, timeout: float | None = DEFAULT_REMOTE_UPGRADE_TIMEOUT) -> int:

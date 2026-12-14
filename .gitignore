@@ -25,6 +25,7 @@ snapshots/claude-tag/**
 anthropic.key
 memo-sync.pid
 memo-sync.log
+.memo-remote-monitor.log
 *.cast
 *.mp4
 *.webm

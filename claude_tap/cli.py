@@ -9,6 +9,7 @@ Top-level commands::
     update           Check for, and optionally install, a new release
     ca {path,regen}  Manage the local TLS CA used by forward mode
     memo run           One-off session note reconciliation
+    memo restart       Restart the remote session-note worker
     memo prune         Delete old finished session notes from Memory
     memo stats         Show session note counts in Memory
     memo upgrade       Upgrade agent-tap in the remote container
@@ -389,7 +390,22 @@ def _build_memo_parser(sub: argparse._SubParsersAction) -> None:
         help="run a one-off session note reconciliation",
     )
     run.add_argument("--cwd", default=None, help="workspace directory for the reconciliation")
-    run.add_argument("--timeout", type=float, default=None, help="timeout in seconds")
+    run.add_argument(
+        "--timeout",
+        type=float,
+        default=120.0,
+        help="remote command timeout in seconds (default: %(default)g)",
+    )
+    restart = actions.add_parser(
+        "restart",
+        help="restart the session-note worker in the remote Claude container",
+    )
+    restart.add_argument(
+        "--timeout",
+        type=float,
+        default=45.0,
+        help="timeout in seconds (default: %(default)g)",
+    )
     run.add_argument(
         "memo_command",
         help="shell snippet whose output should be captured into session notes",
@@ -882,6 +898,8 @@ def _run_memo(args: argparse.Namespace) -> int:
             parts = [f"{key}={value}" for key, value in sorted(counts.items())]
             sys.stdout.write("[agent-tap] session notes: " + " ".join(parts) + "\n")
             return 0
+        if args.memo_action == "restart":
+            return memo_sync.run_remote_restart(timeout=args.timeout)
         if args.memo_action == "upgrade":
             return memo_sync.run_remote_upgrade(timeout=args.timeout)
         if args.memo_action == "prompt":

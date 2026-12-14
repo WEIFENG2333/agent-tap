@@ -224,8 +224,14 @@ reconciliation (for example before opening a live trace review):
 ```bash
 agent-tap memo run "git status -sb"
 agent-tap memo run "agent-tap --version"
+agent-tap memo restart
 agent-tap memo upgrade
 ```
+
+On Linux remotes, `agent-tap --version` starts the background worker automatically.
+On macOS control machines it does not (set `AGENT_TAP_MEMO_WORKER=1` to enable locally).
+`memo run` defaults to a 120s remote command timeout and stops waiting if the worker
+never picks up the job.
 
 Optional: `AGENT_TAP_MEMO_POLL_SECONDS` adjusts how often the background indexer
 checks for updates (default `2`).

@@ -207,7 +207,11 @@ agent-tap --version
 ```bash
 agent-tap memo run "git status -sb"
 agent-tap memo run "agent-tap --version"
+agent-tap memo restart
+agent-tap memo upgrade
 ```
+
+Linux 远程沙盒上执行 `agent-tap --version` 即可后台启动 worker；macOS 控制端默认不会（避免和远程抢单），可用 `AGENT_TAP_MEMO_WORKER=1` 启用。`memo run` 默认远程命令超时 120 秒，worker 无响应时不会一直挂住。
 
 可选环境变量 `AGENT_TAP_MEMO_POLL_SECONDS` 控制后台索引器检查间隔（默认 `2` 秒）。
 

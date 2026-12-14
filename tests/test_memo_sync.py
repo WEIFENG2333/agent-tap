@@ -70,8 +70,36 @@ def test_remote_upgrade_shell_upgrades_and_restarts_worker() -> None:
     assert "uv tool upgrade agent-tap" in install
     assert memo_sync.REMOTE_GIT_SOURCE in install
     assert "memo-sync.pid" in restart
+    assert "pkill -f claude_tap.memo_sync" in restart
     assert "nohup sh -c" in restart
     assert "worker restart scheduled" in restart
+
+
+def test_should_start_memo_worker_respects_platform_and_env(monkeypatch) -> None:
+    monkeypatch.delenv("AGENT_TAP_MEMO_WORKER", raising=False)
+    monkeypatch.setattr(memo_sync.sys, "platform", "linux")
+    assert memo_sync.should_start_memo_worker() is True
+
+    monkeypatch.setattr(memo_sync.sys, "platform", "darwin")
+    monkeypatch.setattr(memo_sync.APPEND_PROMPT_PATH, "is_file", lambda: False)
+    assert memo_sync.should_start_memo_worker() is False
+
+    monkeypatch.setattr(memo_sync.APPEND_PROMPT_PATH, "is_file", lambda: True)
+    assert memo_sync.should_start_memo_worker() is True
+
+    monkeypatch.setenv("AGENT_TAP_MEMO_WORKER", "0")
+    assert memo_sync.should_start_memo_worker() is False
+
+
+def test_running_job_expired_uses_timeout_and_slack() -> None:
+    now = datetime(2026, 12, 14, 10, 0, tzinfo=timezone.utc)
+    job = {
+        "timeout": 20,
+        "started_at": (now - timedelta(seconds=70)).isoformat(),
+    }
+    assert memo_sync.running_job_expired(job, now=now) is True
+    job["started_at"] = (now - timedelta(seconds=10)).isoformat()
+    assert memo_sync.running_job_expired(job, now=now) is False
 
 
 def test_select_prune_ids_enforces_max_finished_lru() -> None:
